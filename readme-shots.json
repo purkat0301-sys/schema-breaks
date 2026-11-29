@@ -1,0 +1,26 @@
+{
+  "shots": [
+    {
+      "output": "docs/check.svg",
+      "command": [
+        "sh",
+        "-c",
+        "schema-breaks examples/order.v1.json examples/order.v2.json 2>&1"
+      ],
+      "show": "schema-breaks examples/order.v1.json examples/order.v2.json",
+      "expect_exit": 1,
+      "cols": 130
+    },
+    {
+      "output": "docs/eval.svg",
+      "command": [
+        "sh",
+        "-c",
+        "sed -n '2,13p;16,29p' docs/eval-output.txt | cut -c1-110"
+      ],
+      "show": "suite_eval.py and synth_eval.py (excerpt)",
+      "expect_exit": 0,
+      "cols": 120
+    }
+  ]
+}

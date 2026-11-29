@@ -1,0 +1,19 @@
+BREAK   /id  type 'integer' is no longer accepted  [type-removed]
+        old accepts, new rejects: {"id": 0, "items": []}
+BREAK   /note  maxLength is now 200  [max-length]
+        old accepts, new rejects: {"id": 0, "items": [], "note": "aaaaaaaaaaaa... (201 characters)"}
+BREAK   /status  value "cancelled" is no longer allowed  [enum-removed]
+        old accepts, new rejects: {"id": 0, "items": [], "status": "cancelled"}
+BREAK   /total  numbers are now limited to integers  [type-narrowed]
+        old accepts, new rejects: {"id": 0, "items": [], "total": 0.5}
+BREAK   /items/*/qty  property 'qty' is now required  [required-added]
+        old accepts, new rejects: {"id": 0, "items": [{"sku": "a"}]}
+BREAK   /items  minItems went from 0 to 1  [min-items]
+        old accepts, new rejects: {"id": 0, "items": []}
+BREAK   /currency  only 'string' is accepted now  [type-removed]
+        old accepts, new rejects: {"id": 0, "items": [], "currency": null}
+BREAK   /<any other property>  properties that are not listed are now rejected  [additional-properties-closed]
+        old accepts, new rejects: {"id": 0, "items": [], "zz_extra": null}
+BREAK   /currency  property 'currency' is now required  [required-added]
+        old accepts, new rejects: {"id": 0, "items": []}
+9 breaking change(s), 0 thing(s) that could not be checked

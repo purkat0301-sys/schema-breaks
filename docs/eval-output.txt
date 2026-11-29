@@ -1,0 +1,45 @@
+$ python eval/suite_eval.py JSON-Schema-Test-Suite/validation/tests
+613 schema groups from the suite
+   119  refused (SchemaError: remote or unusable $ref)
+     0  CRASH
+   494  compare(S, S) reports nothing
+     0  compare(S, S) reports a break
+     0  compare(S, true) reports a break
+   372  groups with an instance S rejects
+   195    ... compare(true, S) reports a break
+   177    ... only 'unknown'
+     0    ... SILENT (soundness failure)
+   283  witnesses produced by compare(true, S)
+   280  of them accepted by true and rejected by S in Ajv
+
+$ python eval/synth_eval.py 4000 20261129
+4000 random schema pairs, 220 documents each (seed 20261129)
+     33  pairs Ajv could not compile (skipped)
+   1417  breaks reported
+   1143  breaks with a witness
+   3967  pairs judged
+   1068  pairs with a counterexample among the generated documents
+   1039  pairs where compare reports a break
+    212  pairs where compare reports only 'unknown'
+   2716  pairs where compare reports nothing
+    934    break reported, confirmed by a generated document
+     18    break reported, confirmed only by its witness
+    134    counterexample exists, only 'unknown' reported (not silent)
+     87    break reported, NOT confirmed by either (false alarm or weak generator)
+   1143  witnesses valid for old and invalid for new (Ajv)
+
+$ python eval/synth_eval.py 4000 7
+4000 random schema pairs, 220 documents each (seed 7)
+   1384  breaks reported
+   1135  breaks with a witness
+     27  pairs Ajv could not compile (skipped)
+   3973  pairs judged
+   1121  pairs with a counterexample among the generated documents
+   1083  pairs where compare reports a break
+    217  pairs where compare reports only 'unknown'
+   2673  pairs where compare reports nothing
+    134    counterexample exists, only 'unknown' reported (not silent)
+    987    break reported, confirmed by a generated document
+     75    break reported, NOT confirmed by either (false alarm or weak generator)
+     21    break reported, confirmed only by its witness
+   1135  witnesses valid for old and invalid for new (Ajv)

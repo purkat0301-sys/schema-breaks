@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": ["id", "items"],
+  "properties": {
+    "id": {"type": "integer"},
+    "note": {"type": "string"},
+    "status": {"enum": ["new", "paid", "shipped", "cancelled"]},
+    "total": {"type": "number", "minimum": 0},
+    "items": {
+      "type": "array",
+      "items": {"type": "object", "required": ["sku"], "properties": {"sku": {"type": "string"}, "qty": {"type": "integer", "minimum": 1}}}
+    }
+  }
+}
