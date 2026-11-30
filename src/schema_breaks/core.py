@@ -32,7 +32,7 @@ ANNOTATIONS = {"$schema", "$id", "$comment", "title", "description", "default", 
 HANDLED = {"type", "enum", "const", "properties", "required", "additionalProperties", "items", "minItems",
            "maxItems", "uniqueItems", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf",
            "minLength", "maxLength", "pattern", "format", "minProperties", "maxProperties", "allOf", "anyOf",
-           "oneOf", "$ref"}
+           "oneOf", "$ref", "prefixItems", "dependentRequired"}
 ALL_TYPES = ["null", "boolean", "integer", "number", "string", "array", "object"]
 DELETE = object()
 
@@ -45,6 +45,7 @@ class Break:
     message: str
     witness: Any = None
     has_witness: bool = False
+    detail: Any = field(default=None, repr=False, compare=False)  # extra facts for the witness builder
 
     def as_dict(self) -> dict:
         d = {"level": self.level, "code": self.code, "where": self.where or "/", "message": self.message}
@@ -121,6 +122,32 @@ def _bounds(s: dict):
     return lo, lo_c, hi, hi_c
 
 
+def _deps(s: dict) -> dict[str, set[str]]:
+    """dependentRequired as a closure: property -> every property it brings along, directly or through others."""
+    raw = s.get("dependentRequired")
+    if not isinstance(raw, dict):
+        return {}
+    out = {k: set(v) for k, v in raw.items() if isinstance(v, list)}
+    changed = True
+    while changed:
+        changed = False
+        for k, v in out.items():
+            more = set().union(*(out.get(x, set()) for x in v)) - v - {k}
+            if more:
+                v |= more
+                changed = True
+    return out
+
+
+def _position(s: dict, i: int) -> Any:
+    """The schema for array position ``i``: prefixItems[i], else items (2020-12)."""
+    pre = s.get("prefixItems")
+    if isinstance(pre, list) and i < len(pre):
+        return pre[i]
+    it = s.get("items", True)
+    return it if isinstance(it, (dict, bool)) else True
+
+
 def _jp(*parts: str) -> str:
     return "".join("/" + str(p).replace("~", "~0").replace("/", "~1") for p in parts)
 
@@ -167,7 +194,7 @@ def sample(root: dict, s: Any, depth: int = 0, want: str | None = None) -> Any:
     if want is None and "type" not in s:
         if "properties" in s or "required" in s:
             ts = ["object"]
-        elif "items" in s:
+        elif "items" in s or "prefixItems" in s:
             ts = ["array"]
         elif any(k in s for k in ("minLength", "maxLength", "pattern")):
             ts = ["string"]
@@ -202,13 +229,19 @@ def sample(root: dict, s: Any, depth: int = 0, want: str | None = None) -> Any:
     if t == "array":
         k = int(s.get("minItems", 0))
         item = s.get("items", True) if isinstance(s.get("items", True), (dict, bool)) else True
+        if isinstance(s.get("prefixItems"), list):
+            item = None
         if s.get("uniqueItems"):
-            return [_distinct(sample(root, item, depth + 1), i) for i in range(k)]
-        return [sample(root, item, depth + 1) for _ in range(k)]
+            return [_distinct(sample(root, item if item is not None else _position(s, i), depth + 1), i) for i in range(k)]
+        return [sample(root, item if item is not None else _position(s, i), depth + 1) for i in range(k)]
     if t == "object":
         out = {}
         props = s.get("properties", {})
-        for name in s.get("required", []):
+        need = list(s.get("required", []))
+        deps = _deps(s)
+        for name in list(need):
+            need += [d for d in sorted(deps.get(name, ())) if d not in need]
+        for name in need:
             out[name] = sample(root, props.get(name, True), depth + 1)
         for i in range(int(s.get("minProperties", 0)) - len(out)):
             out[f"p{i}"] = None
@@ -275,6 +308,8 @@ def _child(root: dict, schema: Any, step: Any) -> Any:
     schema = _deref(root, schema)
     if not isinstance(schema, dict):
         return True
+    if isinstance(step, int):
+        return _position(schema, step)
     if step == "*":
         it = schema.get("items", True)
         if it is True and schema.get("allOf"):
@@ -305,7 +340,22 @@ def _embed(root_old: dict, ipath: list, value: Any) -> Any:
     for i, step in enumerate(ipath):
         last = i == len(ipath) - 1
         child = _child(root_old, schema, step)
-        if step == "*":
+        if isinstance(step, int):
+            if not isinstance(cur, list):
+                return None
+            while len(cur) <= step:
+                cur.append(sample(root_old, _child(root_old, schema, len(cur))))
+            if last:
+                if value is DELETE:
+                    return None
+                cur[step] = value
+            else:
+                if not isinstance(cur[step], (dict, list)):
+                    cur[step] = sample(root_old, child)
+                    if not isinstance(cur[step], (dict, list)):
+                        cur[step] = [] if any(isinstance(x, int) or x == "*" for x in ipath[i + 1:i + 2]) else {}
+                cur = cur[step]
+        elif step == "*":
             if not isinstance(cur, list):
                 return None
             if not cur:
@@ -346,14 +396,20 @@ class _Cmp:
         self.depth = 0
 
     def add(self, level, code, ipath, msg, o, n, delete=False):
-        where = "".join("/" + str(p) if p != "*" else "/*" for p in ipath)
+        # a negative step is the tail of a tuple: every position from -step-1 on, shown as "/2.."
+        where = "".join("/*" if p == "*" else f"/{-p - 1}.." if isinstance(p, int) and p < 0 else "/" + str(p) for p in ipath)
         if ipath and ipath[-1] == "*extra":
             where = where[: -len("/*extra")] + "/<any other property>"
             if code == "nothing-allowed":
                 code, msg = "additional-properties-closed", "properties that are not listed are now rejected"
-        if code == "nothing-allowed" and ipath and ipath[-1] not in ("*", "*extra"):
+        if code == "nothing-allowed" and ipath and isinstance(ipath[-1], int):
+            k = ipath[-1] if ipath[-1] >= 0 else -ipath[-1] - 1
+            msg = f"an item at position {k} is no longer allowed" if ipath[-1] >= 0 else f"items from position {k} on are no longer allowed"
+        elif code == "nothing-allowed" and ipath and ipath[-1] not in ("*", "*extra"):
             msg = f"'{ipath[-1]}' is no longer allowed"
-        self.out.append((Break(level, code, where, msg), list(ipath), o, n, delete))
+        b = Break(level, code, where, msg)
+        self.out.append((b, list(ipath), o, n, delete))
+        return b
 
     def run(self) -> None:
         self.sub(self.old, self.new, [])
@@ -451,7 +507,7 @@ class _Cmp:
                "minItems": int, "maxItems": int, "minLength": int, "maxLength": int, "minProperties": int,
                "maxProperties": int, "uniqueItems": bool, "pattern": str, "minimum": (int, float),
                "maximum": (int, float), "multipleOf": (int, float), "exclusiveMinimum": (int, float, bool),
-               "exclusiveMaximum": (int, float, bool)}
+               "exclusiveMaximum": (int, float, bool), "prefixItems": list, "dependentRequired": dict}
 
     def _sanitize(self, s: dict, ip: list, report: bool) -> dict:
         """Drop keywords whose value has the wrong shape (older drafts, typos); say so for the new schema."""
@@ -545,6 +601,18 @@ class _Cmp:
         for name in n.get("required", []):
             if name not in o.get("required", []):
                 self.add("break", "required-added", ip + [name], f"property '{name}' is now required", o, n, delete=True)
+        od, req_o = _deps(o), set(o.get("required", []))
+        for trigger, needed in n.get("dependentRequired", {}).items():
+            if op.get(trigger) is False or (trigger not in op and o_add is False and "patternProperties" not in o):
+                continue  # the old schema never lets the trigger appear
+            for name in needed if isinstance(needed, list) else []:
+                if name == trigger or name in req_o or name in od.get(trigger, set()):
+                    continue
+                if name in n.get("required", []):
+                    continue  # already reported as required-added
+                b = self.add("break", "dependent-required", ip,
+                             f"when '{trigger}' is present, '{name}' is now required", o, n)
+                b.detail = (trigger, name)
         lo_o, lo_n = o.get("minProperties", 0), n.get("minProperties", 0)
         if lo_n > lo_o:
             self.add("break", "min-properties", ip, f"minProperties went from {lo_o} to {lo_n}", o, n)
@@ -552,13 +620,19 @@ class _Cmp:
             self.add("break", "max-properties", ip, f"maxProperties is now {n['maxProperties']}", o, n)
 
     def _array(self, o, n, ip):
-        for kw in ("prefixItems", "contains", "unevaluatedItems"):
+        for kw in ("contains", "unevaluatedItems"):
             if kw in n and n.get(kw) != o.get(kw):
                 self.add("unknown", "unsupported-keyword", ip, f"the new schema uses '{kw}', which this tool cannot compare", o, n)
         oi, ni = o.get("items", True), n.get("items", True)
+        op_, np2 = o.get("prefixItems"), n.get("prefixItems")
         if isinstance(oi, list) or isinstance(ni, list):
             if oi != ni:
-                self.add("unknown", "tuple-items", ip, "tuple-style 'items' arrays are not compared", o, n)
+                self.add("unknown", "tuple-items", ip, "tuple-style 'items' arrays (before 2020-12) are not compared", o, n)
+        elif isinstance(op_, list) or isinstance(np2, list):
+            k = max(len(op_) if isinstance(op_, list) else 0, len(np2) if isinstance(np2, list) else 0)
+            for i in range(k):  # position by position, then everything after the longer prefix
+                self.sub(_position(o, i), _position(n, i), ip + [i])
+            self.sub(_position(o, k), _position(n, k), ip + [-k - 1])
         else:
             self.sub(oi, ni, ip + ["*"])
         if n.get("minItems", 0) > o.get("minItems", 0):
@@ -620,7 +694,7 @@ _EXPECT = {
     "min-raised": {"minimum", "exclusiveMinimum"}, "max-lowered": {"maximum", "exclusiveMaximum"},
     "multiple-of": {"multipleOf"}, "min-length": {"minLength"}, "max-length": {"maxLength"},
     "pattern": {"pattern"}, "min-items": {"minItems"}, "max-items": {"maxItems"},
-    "unique-items": {"uniqueItems"}, "min-properties": {"minProperties"}, "max-properties": {"maxProperties"},
+    "unique-items": {"uniqueItems"}, "dependent-required": {"dependentRequired"}, "min-properties": {"minProperties"}, "max-properties": {"maxProperties"},
 }
 
 
@@ -644,9 +718,12 @@ def _fails_there(new: Any, doc: Any, code: str, ip: list) -> bool:
         errors = list(Draft202012Validator(new).iter_errors(doc))
     except Exception:
         return False
+    tail = code == "nothing-allowed" and ip and isinstance(ip[-1], int)  # items: false reports at the array
     for top in errors:
         for e in _flat(top):
             if _at(list(e.absolute_path), loc) and (want is None or e.validator in want):
+                return True
+            if tail and e.validator == "items" and _at(list(e.absolute_path), ip[:-1]):
                 return True
     return False
 
@@ -655,7 +732,7 @@ def _witness(b: Break, old: Any, new: Any, ip: list, o: Any, n: Any, delete: boo
     o = _deref(old, o) if isinstance(o, dict) else o
     n = _deref(new, n) if isinstance(n, dict) else n
     cands: list[Any] = []
-    ip = ["zz_extra" if p == "*extra" else p for p in ip]
+    ip = ["zz_extra" if p == "*extra" else (-p - 1 if isinstance(p, int) and p < 0 else p) for p in ip]
     if delete:
         cands = [DELETE]
     else:
@@ -665,6 +742,16 @@ def _witness(b: Break, old: Any, new: Any, ip: list, o: Any, n: Any, delete: boo
             for t in ALL_TYPES:
                 if t not in _types(nsub):
                     cands.append(sample(old, osub, 0, t))
+        if b.code == "dependent-required" and b.detail:
+            trigger, name = b.detail
+            base = sample(old, osub, 0, "object") if "object" in _types(osub) else None
+            if isinstance(base, dict):
+                props = osub.get("properties", {}) if isinstance(osub.get("properties"), dict) else {}
+                base[trigger] = sample(old, props.get(trigger, True))
+                for d in sorted(_deps(osub).get(trigger, ())):
+                    base.setdefault(d, sample(old, props.get(d, True)))
+                base.pop(name, None)
+                cands.append(base)
         cands.append(sample(old, osub))
         cands += _pool(osub, nsub)
     for v in cands:

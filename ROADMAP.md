@@ -2,7 +2,8 @@
 
 Ideas, not promises.
 
-- Compare `patternProperties`, `prefixItems`, `not`, `if`/`then`/`else`, `dependentRequired`.
+- Done in 0.2.0: `prefixItems`, `dependentRequired`.
+- Compare `patternProperties`, `not`, `if`/`then`/`else`, `dependentSchemas`.
 - Compare two regular expressions for common simple cases instead of always reporting a break.
 - Search harder for witnesses (duplicates for `uniqueItems`, negative multiples for `multipleOf`).
 - Satisfiability check of the old schema, to drop false alarms on schemas that accept nothing.

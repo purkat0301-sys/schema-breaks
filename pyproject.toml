@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "schema-breaks"
-version = "0.1.0"
+version = "0.2.0"
 description = "Check whether a new JSON Schema still accepts every document the old one accepted. Lists each breaking change with a JSON document that the old schema accepts and the new one rejects."
 readme = "README.md"
 license = { file = "LICENSE" }

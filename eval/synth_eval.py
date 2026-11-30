@@ -1,6 +1,9 @@
 """Random schema pairs, judged by Ajv on random documents.
 
-    python eval/synth_eval.py [PAIRS] [SEED]
+    python eval/synth_eval.py [PAIRS] [SEED] [--new-keywords]
+
+--new-keywords (added in 0.2.0) also generates and edits prefixItems and
+dependentRequired, the two keywords compared since 0.2.0.
 
 For each pair, a base schema is generated and then edited at a random place
 (narrowed, widened, or changed sideways). Documents are generated from both
@@ -28,6 +31,7 @@ from schema_breaks import SchemaError, compare
 HERE = os.path.dirname(os.path.abspath(__file__))
 NAMES = ["a", "b", "c", "d"]
 PATTERNS = ["^a", "b$", "^[ab]+$", "^.{2}$"]
+NEW = "--new-keywords" in sys.argv
 
 
 def gen_schema(rng, depth=0):
@@ -69,7 +73,11 @@ def gen_schema(rng, depth=0):
         if rng.random() < 0.2:
             s["enum"] = rng.sample([0, 1, 2, 3, 4, -1, 1.5], rng.randint(1, 3))
     elif kind == "array":
-        if depth < 3 and rng.random() < 0.8:
+        if NEW and depth < 3 and rng.random() < 0.4:
+            s["prefixItems"] = [gen_schema(rng, depth + 1) for _ in range(rng.randint(1, 3))]
+            if rng.random() < 0.3:
+                s["items"] = False
+        if depth < 3 and rng.random() < 0.8 and "items" not in s:
             s["items"] = gen_schema(rng, depth + 1)
         if rng.random() < 0.3:
             s["minItems"] = rng.randint(0, 3)
@@ -90,11 +98,21 @@ def gen_schema(rng, depth=0):
             s["additionalProperties"] = False
         elif r2 < 0.3 and depth < 3:
             s["additionalProperties"] = gen_schema(rng, depth + 1)
+        if NEW and rng.random() < 0.4:
+            s["dependentRequired"] = gen_deps(rng, list(props) or NAMES)
         if rng.random() < 0.15:
             s["minProperties"] = rng.randint(0, 2)
         if rng.random() < 0.1:
             s["maxProperties"] = rng.randint(1, 4)
     return s
+
+
+def gen_deps(rng, names):
+    out = {}
+    for t in rng.sample(names, rng.randint(1, min(2, len(names)))):
+        others = [x for x in NAMES if x != t]
+        out[t] = rng.sample(others, rng.randint(1, 2))
+    return out
 
 
 def nodes(s, path=()):
@@ -106,7 +124,7 @@ def nodes(s, path=()):
                     yield from nodes(sub, path + (k, n))
             elif k in ("items", "additionalProperties") and isinstance(v, dict):
                 yield from nodes(v, path + (k,))
-            elif k in ("anyOf", "allOf"):
+            elif k in ("anyOf", "allOf", "prefixItems") and isinstance(v, list):
                 for i, sub in enumerate(v):
                     yield from nodes(sub, path + (k, i))
 
@@ -116,7 +134,43 @@ def mutate(rng, s):
     path, node = rng.choice(list(nodes(s)))
     ops = ["type", "min", "max", "enum", "required", "addprop", "delprop", "addl", "len", "items", "multiple",
            "pattern", "unique", "drop", "wrap"]
+    if NEW:
+        ops += ["prefix", "prefix", "deps", "deps"]
     op = rng.choice(ops)
+    if op == "prefix":
+        pre = list(node.get("prefixItems", []))
+        r = rng.random()
+        if pre and r < 0.3:
+            pre.pop(rng.randrange(len(pre)))
+        elif pre and r < 0.6:
+            pre[rng.randrange(len(pre))] = gen_schema(rng, 2)
+        else:
+            pre.append(gen_schema(rng, 2) if rng.random() < 0.7 else True)
+        if pre:
+            node["prefixItems"] = pre
+        else:
+            node.pop("prefixItems", None)
+        if rng.random() < 0.2:
+            node["items"] = rng.choice([False, True, {"type": "string"}])
+        return s
+    if op == "deps":
+        d = {k: list(v) for k, v in node.get("dependentRequired", {}).items()}
+        r = rng.random()
+        if d and r < 0.35:
+            k = rng.choice(list(d))
+            if len(d[k]) > 1 and rng.random() < 0.5:
+                d[k].pop()
+            else:
+                d.pop(k)
+        else:
+            t = rng.choice(list(node.get("properties", {})) or NAMES)
+            d.setdefault(t, [])
+            d[t] = list(dict.fromkeys(d[t] + [rng.choice([x for x in NAMES if x != t])]))
+        if d:
+            node["dependentRequired"] = d
+        else:
+            node.pop("dependentRequired", None)
+        return s
     if op == "type":
         t = node.get("type")
         node["type"] = rng.choice(["string", "integer", "number", "boolean", "null", ["string", "null"], ["integer", "string"]])
@@ -264,7 +318,10 @@ def gen_inst(rng, s, h, root, depth=0):
     if t == "array":
         n = rng.choice([0, 1, 2, 3, s.get("minItems", 1), s.get("maxItems", 2), s.get("minItems", 1) - 1, s.get("maxItems", 2) + 1])
         item = s.get("items", True)
-        out = [gen_inst(rng, item, h, root, depth + 1) for _ in range(max(0, n))]
+        pre = s.get("prefixItems", [])
+        if pre and rng.random() < 0.5:
+            n = rng.choice([len(pre) - 1, len(pre), len(pre) + 1, n])
+        out = [gen_inst(rng, pre[i] if i < len(pre) else item, h, root, depth + 1) for i in range(max(0, n))]
         if s.get("uniqueItems") and rng.random() < 0.7:
             out = [[i, v] for i, v in enumerate(out)]
         return out
@@ -278,6 +335,13 @@ def gen_inst(rng, s, h, root, depth=0):
         if rng.random() < 0.3:
             ap = s.get("additionalProperties", True)
             out[rng.choice(["x", "y", "a", "b"])] = gen_inst(rng, ap, h, root, depth + 1) if isinstance(ap, dict) else rand_json(rng, h)
+        for t, need in s.get("dependentRequired", {}).items():
+            if t in out and rng.random() < 0.7:
+                for x in need:
+                    if x not in out:
+                        out[x] = gen_inst(rng, props.get(x, True), h, root, depth + 1)
+            elif rng.random() < 0.3:
+                out[t] = gen_inst(rng, props.get(t, True), h, root, depth + 1)
         extra = s.get("minProperties", 0)
         while len(out) < extra and rng.random() < 0.8:
             out[f"p{len(out)}"] = rand_json(rng, h)
@@ -310,8 +374,9 @@ def ajv(batch):
 
 
 def main() -> int:
-    n = int(sys.argv[1]) if len(sys.argv) > 1 else 1500
-    seed = int(sys.argv[2]) if len(sys.argv) > 2 else 20261129
+    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    n = int(args[0]) if args else 1500
+    seed = int(args[1]) if len(args) > 1 else 20261129
     rng = random.Random(seed)
     pairs = []
     while len(pairs) < n:
@@ -377,7 +442,7 @@ def main() -> int:
             else:
                 c["  break reported, NOT confirmed by either (false alarm or weak generator)"] += 1
     c["witnesses valid for old and invalid for new (Ajv)"] = good
-    print(f"{n} random schema pairs, 220 documents each (seed {seed})")
+    print(f"{n} random schema pairs, 220 documents each (seed {seed}{', with prefixItems and dependentRequired' if NEW else ''})")
     for k, v in c.items():
         print(f"{v:7d}  {k}")
     if unsound:
